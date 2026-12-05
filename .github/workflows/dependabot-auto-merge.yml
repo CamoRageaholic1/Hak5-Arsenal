@@ -1,8 +1,8 @@
 name: Dependabot auto-merge
 
-# Merges Dependabot patch and minor updates once every other check on the
-# pull request has passed. Major updates, and minor jumps of Docker base
-# images, are left open for a person to review.
+# Merges every Dependabot update, major versions included, once all other
+# checks on the pull request have passed. In a repository with no other
+# checks there is nothing to wait for, so the update merges as it is.
 #
 # Merges made by this workflow use the built-in token, so they do not start
 # other workflows: nothing deploys until the next push made by a person.
@@ -27,17 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Read update metadata
-        id: meta
-        uses: dependabot/fetch-metadata@v3
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Wait for the other checks, then merge
-        if: >-
-          steps.meta.outputs.update-type != 'version-update:semver-major' &&
-          (steps.meta.outputs.package-ecosystem != 'docker' ||
-           steps.meta.outputs.update-type == 'version-update:semver-patch')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
