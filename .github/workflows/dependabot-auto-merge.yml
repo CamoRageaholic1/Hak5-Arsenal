@@ -1,0 +1,78 @@
+name: Dependabot auto-merge
+
+# Merges Dependabot patch and minor updates once every other check on the
+# pull request has passed. Major updates, and minor jumps of Docker base
+# images, are left open for a person to review.
+#
+# Merges made by this workflow use the built-in token, so they do not start
+# other workflows: nothing deploys until the next push made by a person.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Read update metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Wait for the other checks, then merge
+        if: >-
+          steps.meta.outputs.update-type != 'version-update:semver-major' &&
+          (steps.meta.outputs.package-ecosystem != 'docker' ||
+           steps.meta.outputs.update-type == 'version-update:semver-patch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          others() {
+            gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name != "auto-merge")]'
+          }
+          # Give other workflows and apps time to register their checks.
+          sleep 45
+          pending=1
+          for _ in $(seq 1 80); do
+            runs="$(others)"
+            total="$(jq length <<<"$runs")"
+            pending="$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")"
+            failed="$(jq '[.[] | select(.status == "completed") | select(.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")] | length' <<<"$runs")"
+            status="$(gh api "repos/$REPO/commits/$SHA/status" --jq 'if .total_count == 0 then "none" else .state end')"
+            if [ "$failed" -gt 0 ] || [ "$status" = "failure" ] || [ "$status" = "error" ]; then
+              echo "A check failed. Leaving this pull request for review."
+              exit 0
+            fi
+            if [ "$pending" -eq 0 ] && [ "$status" != "pending" ]; then
+              pending=0
+              break
+            fi
+            pending=1
+            sleep 30
+          done
+          if [ "$pending" -ne 0 ]; then
+            echo "Checks did not finish in time. Leaving this pull request for review."
+            exit 0
+          fi
+          echo "Other checks: $total, all passed. Merging."
+          gh pr merge "$PR" --repo "$REPO" --squash --delete-branch \
+            || echo "Could not merge (conflict or already merged). Dependabot will rebase it."
